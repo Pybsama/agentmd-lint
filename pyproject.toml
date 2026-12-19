@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentmd-lint"
+version = "0.1.0"
+description = "Lint AGENTS.md, CLAUDE.md, and .cursorrules agent instruction files"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "agentmd-lint contributors" }
+]
+keywords = ["agents", "lint", "markdown", "claude", "cursor", "developer-tools"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.scripts]
+agentmd-lint = "agentmd_lint.cli:main"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools]
+packages = ["agentmd_lint"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

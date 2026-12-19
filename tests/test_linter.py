@@ -1,0 +1,127 @@
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from agentmd_lint.cli import main
+from agentmd_lint.linter import estimate_tokens, lint_file
+
+FIXTURES = Path(__file__).parent / "fixtures"
+GOOD = FIXTURES / "good" / "AGENTS.md"
+BAD = FIXTURES / "bad" / "CLAUDE.md"
+
+
+def codes(result):
+    return {finding["code"] for finding in result["findings"]}
+
+
+class LinterTests(unittest.TestCase):
+    def test_estimate_tokens_is_a_simple_approximation(self):
+        self.assertEqual(estimate_tokens(""), 0)
+        self.assertEqual(estimate_tokens("abcd"), 1)
+        self.assertEqual(estimate_tokens("abcde"), 2)
+
+    def test_good_fixture_has_no_findings(self):
+        result = lint_file(GOOD)
+        self.assertEqual(result["errors"], 0)
+        self.assertEqual(result["warnings"], 0)
+        self.assertEqual(result["findings"], [])
+        self.assertGreater(result["estimated_tokens"], 0)
+
+    def test_bad_fixture_reports_expected_problems(self):
+        result = lint_file(BAD, max_line_length=200)
+        self.assertTrue(
+            {
+                "BROKEN_ANCHOR",
+                "BROKEN_LINK",
+                "BROKEN_PATH",
+                "CONFLICTING_DIRECTIVE",
+                "DUPLICATE_INSTRUCTION",
+                "LONG_LINE",
+                "MISSING_SECTION",
+            }
+            <= codes(result)
+        )
+        self.assertGreaterEqual(result["errors"], 3)
+        self.assertGreaterEqual(result["warnings"], 4)
+
+    def test_token_budget_warning_and_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "AGENTS.md"
+            path.write_text(
+                "# Commands\n\nRun it.\n\n# Testing\n\nTest it.\n\n"
+                "# Boundaries\n\nAsk before changing releases.\n" + ("word " * 200),
+                encoding="utf-8",
+            )
+
+            warning = lint_file(path, max_tokens=200)
+            self.assertIn("TOKEN_BUDGET", codes(warning))
+            self.assertTrue(
+                any(
+                    finding["severity"] == "warning"
+                    for finding in warning["findings"]
+                    if finding["code"] == "TOKEN_BUDGET"
+                )
+            )
+
+            error = lint_file(path, max_tokens=100)
+            self.assertTrue(
+                any(
+                    finding["severity"] == "error"
+                    for finding in error["findings"]
+                    if finding["code"] == "TOKEN_BUDGET"
+                )
+            )
+
+    def test_cli_exit_codes_and_json(self):
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.assertEqual(main([str(GOOD)]), 0)
+        self.assertIn("0 error(s), 0 warning(s)", stdout.getvalue())
+
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.assertEqual(main([str(BAD)]), 1)
+        self.assertIn("BROKEN_PATH", stdout.getvalue())
+
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.assertEqual(main(["--json", str(GOOD)]), 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(
+            payload["summary"],
+            {
+                "files": 1,
+                "errors": 0,
+                "warnings": 0,
+                "estimated_tokens": payload["files"][0]["estimated_tokens"],
+            },
+        )
+
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            self.assertEqual(main([str(FIXTURES / "does-not-exist")]), 2)
+        self.assertIn("no instruction files found", stderr.getvalue())
+
+    def test_cli_strict_turns_warnings_into_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "AGENTS.md"
+            path.write_text("# Notes\n\nKeep this short.\n", encoding="utf-8")
+
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main([str(path)]), 0)
+
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(main(["--strict", str(path)]), 1)
+            self.assertIn("MISSING_SECTION", stdout.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

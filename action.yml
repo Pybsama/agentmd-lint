@@ -1,0 +1,48 @@
+name: agentmd-lint
+description: Lint AGENTS.md, CLAUDE.md, and .cursorrules files
+author: agentmd-lint contributors
+
+inputs:
+  path:
+    description: Instruction file or directory to lint
+    required: false
+    default: .
+  max-tokens:
+    description: Estimated token budget per file
+    required: false
+    default: "4000"
+  max-line-length:
+    description: Maximum line length before a warning
+    required: false
+    default: "200"
+  strict:
+    description: Fail on warnings as well as errors
+    required: false
+    default: "false"
+  python-version:
+    description: Python version used to run the linter
+    required: false
+    default: "3.12"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Run agentmd-lint
+      shell: bash
+      env:
+        AGENTMD_PATH: ${{ inputs.path }}
+        AGENTMD_MAX_TOKENS: ${{ inputs.max-tokens }}
+        AGENTMD_MAX_LINE_LENGTH: ${{ inputs.max-line-length }}
+        AGENTMD_STRICT: ${{ inputs.strict }}
+      run: |
+        args=(
+          --max-tokens "$AGENTMD_MAX_TOKENS"
+          --max-line-length "$AGENTMD_MAX_LINE_LENGTH"
+        )
+        if [ "$AGENTMD_STRICT" = "true" ]; then
+          args+=(--strict)
+        fi
+        PYTHONPATH="$GITHUB_ACTION_PATH" python -m agentmd_lint.cli "${args[@]}" "$AGENTMD_PATH"
