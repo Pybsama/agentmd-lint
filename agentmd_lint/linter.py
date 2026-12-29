@@ -7,6 +7,7 @@ an instruction is a good idea.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -36,6 +37,10 @@ SECTION_PATTERNS = {
 }
 MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 BACKTICK_RE = re.compile(r"`([^`\n]+)`")
+SCRIPT_RE = re.compile(
+    r"^(?:\$\s+)?(?:npm\s+run(?:-script)?|yarn\s+run)\s+([\w@][\w:./@-]*)(?=\s|$)"
+)
+SCRIPT_OVERRIDE_RE = re.compile(r"\s(?:--(?:if-present|workspaces?|prefix|cwd)|-w)(?:[=\s]|$)")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 WORD_RE = re.compile(r"[a-z0-9]+")
 STOPWORDS = {
@@ -146,6 +151,29 @@ def _looks_like_path(value: str) -> bool:
     return path.suffix.lower() in TEXT_SUFFIXES or value in DEFAULT_FILENAMES
 
 
+def _package_scripts(source: Path) -> set[str] | None:
+    """Only check against a readable manifest beside the instruction file."""
+    manifest = source.with_name("package.json")
+    try:
+        if not manifest.is_file():
+            return None
+        package = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    scripts = package.get("scripts", {}) if isinstance(package, dict) else None
+    return set(scripts) if isinstance(scripts, dict) else None
+
+
+def _script_reference(command: str) -> str | None:
+    """Match explicit script runs for the local package, skipping optional runs."""
+    # Flags following -- are passed to the script.
+    invocation = re.split(r"\s+--\s+", command.strip(), maxsplit=1)[0]
+    match = SCRIPT_RE.match(invocation)
+    if match and not SCRIPT_OVERRIDE_RE.search(invocation):
+        return match[1]
+    return None
+
+
 def _normalise_instruction(line: str) -> str:
     line = line.strip().lower()
     line = re.sub(r"^[-*+]\s+", "", line)
@@ -216,12 +244,17 @@ def lint_file(
     headings: list[tuple[int, str, str]] = []
     seen_instructions: dict[str, int] = {}
     directives: list[tuple[int, str, frozenset[str], str]] = []
+    scripts = _package_scripts(source) if "npm" in text or "yarn" in text else None
     in_fence = False
+    shell_fence = False
 
     for line_number, line in enumerate(lines, 1):
         stripped = line.strip()
         if stripped.startswith("```"):
             in_fence = not in_fence
+            shell_fence = stripped[3:].strip().lower() in {
+                "", "sh", "bash", "zsh", "shell", "console",
+            }
             continue
 
         if len(line) > max_line_length:
@@ -272,12 +305,27 @@ def lint_file(
                     line,
                 )
 
+        inline = [] if in_fence else BACKTICK_RE.findall(line)
+        if scripts is not None and (not in_fence or shell_fence):
+            for command in inline or [stripped]:
+                name = _script_reference(command)
+                if name and name not in scripts:
+                    _finding(
+                        findings,
+                        "warning",
+                        "MISSING_SCRIPT",
+                        source,
+                        line_number,
+                        f"Script '{name}' is missing from package.json",
+                        line,
+                    )
+
         if in_fence:
             continue
 
         # Backtick-quoted paths are the common way instruction files point at
         # code. Only path-like values are checked to limit false positives.
-        for value in BACKTICK_RE.findall(line):
+        for value in inline:
             candidate = _clean_reference(value)
             # A markdown link already checked its target; avoid double-reporting
             # the same reference when it also appears in backticks.
