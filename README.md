@@ -78,10 +78,12 @@ or `yarn run test:unit` names a script missing from the `package.json` beside
 the instruction file. Update the command or add the script to `scripts`.
 Review the warning if Yarn resolves the name to a binary or another workspace.
 
-The check reads inline code and commands at the start of a line, including
-in shell fences. It skips missing or malformed manifests, optional npm runs
-and workspace overrides. It does not execute commands, interpret shell
-expressions or guess whether a shorthand such as `yarn build` is a script.
+The check reads inline code and commands at the start of a line or list item,
+including in shell fences. It skips unreadable manifests, workspace overrides
+and optional npm runs. Yarn passes `--if-present` to the script instead.
+It skips `run env` because npm and Yarn Classic provide it, even though newer
+Yarn versions may require an explicit script. It does not execute commands,
+interpret shell expressions or guess whether `yarn build` is a script.
 
 ## GitHub Action example
 

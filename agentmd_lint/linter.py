@@ -37,10 +37,12 @@ SECTION_PATTERNS = {
 }
 MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 BACKTICK_RE = re.compile(r"`([^`\n]+)`")
+FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 SCRIPT_RE = re.compile(
-    r"^(?:\$\s+)?(?:npm\s+run(?:-script)?|yarn\s+run)\s+([\w@][\w:./@-]*)(?=\s|$)"
+    r"^(?:(?:[-*+]|\d+[.)])\s+)?(?:\$\s+)?"
+    r"(?P<command>(?:npm\s+run(?:-script)?|yarn\s+run)\s+(?P<name>[\w@][\w:./@-]*))(?=\s|$)"
 )
-SCRIPT_OVERRIDE_RE = re.compile(r"\s(?:--(?:if-present|workspaces?|prefix|cwd)|-w)(?:[=\s]|$)")
+SCRIPT_OVERRIDE_RE = re.compile(r"\s(?:--(?:workspaces?|prefix|cwd)|-w)(?:[=\s]|$)")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 WORD_RE = re.compile(r"[a-z0-9]+")
 STOPWORDS = {
@@ -158,20 +160,27 @@ def _package_scripts(source: Path) -> set[str] | None:
         if not manifest.is_file():
             return None
         package = json.loads(manifest.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     scripts = package.get("scripts", {}) if isinstance(package, dict) else None
     return set(scripts) if isinstance(scripts, dict) else None
 
 
-def _script_reference(command: str) -> str | None:
+def _script_reference(command: str) -> re.Match[str] | None:
     """Match explicit script runs for the local package, skipping optional runs."""
     # Flags following -- are passed to the script.
     invocation = re.split(r"\s+--\s+", command.strip(), maxsplit=1)[0]
     match = SCRIPT_RE.match(invocation)
-    if match and not SCRIPT_OVERRIDE_RE.search(invocation):
-        return match[1]
-    return None
+    if not match or SCRIPT_OVERRIDE_RE.search(invocation):
+        return None
+    # npm and Yarn Classic provide "env" even without a manifest entry.
+    if match["name"] == "env":
+        return None
+    if match["command"].startswith("npm") and re.search(
+        r"\s--if-present(?:=true)?(?=\s|$)", invocation
+    ):
+        return None
+    return match
 
 
 def _normalise_instruction(line: str) -> str:
@@ -245,16 +254,22 @@ def lint_file(
     seen_instructions: dict[str, int] = {}
     directives: list[tuple[int, str, frozenset[str], str]] = []
     scripts = _package_scripts(source) if "npm" in text or "yarn" in text else None
-    in_fence = False
+    fence = ""
     shell_fence = False
 
     for line_number, line in enumerate(lines, 1):
         stripped = line.strip()
-        if stripped.startswith("```"):
-            in_fence = not in_fence
-            shell_fence = stripped[3:].strip().lower() in {
-                "", "sh", "bash", "zsh", "shell", "console",
-            }
+        marker = FENCE_RE.match(stripped)
+        if marker:
+            ticks, info = marker.groups()
+            if not fence:
+                fence = ticks
+                language = info.strip().split(maxsplit=1)
+                shell_fence = not language or language[0].lower() in {
+                    "sh", "bash", "zsh", "shell", "console",
+                }
+            elif ticks.startswith(fence) and not info.strip():
+                fence = ""
             continue
 
         if len(line) > max_line_length:
@@ -305,22 +320,22 @@ def lint_file(
                     line,
                 )
 
-        inline = [] if in_fence else BACKTICK_RE.findall(line)
-        if scripts is not None and (not in_fence or shell_fence):
-            for command in inline or [stripped]:
-                name = _script_reference(command)
-                if name and name not in scripts:
+        inline = [] if fence else BACKTICK_RE.findall(line)
+        if scripts is not None and (not fence or shell_fence):
+            for command in [stripped, *inline]:
+                match = _script_reference(command)
+                if match and match["name"] not in scripts:
                     _finding(
                         findings,
                         "warning",
                         "MISSING_SCRIPT",
                         source,
                         line_number,
-                        f"Script '{name}' is missing from package.json",
-                        line,
+                        f"Script '{match['name']}' is missing from package.json",
+                        match["command"],
                     )
 
-        if in_fence:
+        if fence:
             continue
 
         # Backtick-quoted paths are the common way instruction files point at
